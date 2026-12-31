@@ -18,10 +18,12 @@ namespace SyncTogether.Plugin;
 /// </summary>
 public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
 {
-    private const long SoftDriftTicks = TimeSpan.TicksPerMillisecond * 800;
-    private const long HardDriftTicks = TimeSpan.TicksPerSecond * 2;
+    private const long SoftDriftTicks = TimeSpan.TicksPerMillisecond * 1500;
+    private const long HardDriftTicks = TimeSpan.TicksPerSecond * 3;
     private const int SoftDriftConfirmations = 2;
-    private static readonly TimeSpan DriftCheckInterval = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan DriftCheckInterval = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan SeekCooldown = TimeSpan.FromSeconds(8);
+    private static readonly TimeSpan MaxPositionExtrapolationAge = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan SuppressionLifetime = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan PlaybackTransitionLifetime = TimeSpan.FromSeconds(15);
 
@@ -33,6 +35,10 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
     private readonly ConcurrentDictionary<string, long> _suppressions =
         new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, PlaybackTransition> _playbackTransitions =
+        new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, PlaybackPositionSnapshot> _positionSnapshots =
+        new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _seekCooldowns =
         new(StringComparer.OrdinalIgnoreCase);
     private bool _disposed;
 
@@ -69,9 +75,11 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
             }
 
             var item = source.FullNowPlayingItem;
+            var now = DateTimeOffset.UtcNow;
             state.LeaderSessionId = source.Id;
-            state.LastDriftCheck = DateTimeOffset.UtcNow;
-            var positionTicks = source.PlayState?.PositionTicks;
+            state.LastDriftCheck = now;
+            var positionTicks = EstimateLivePositionTicks(
+                source.Id, item.InternalId, source.PlayState?.PositionTicks, now);
             var sourcePaused = source.PlayState?.IsPaused ?? false;
             var targets = GetPartySessions(partyId)
                 .Where(target => !SameSession(source, target) && IsControllable(target))
@@ -169,21 +177,22 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
             return;
         }
 
+        var item = e.Item;
+        var positionTicks = e.PlaybackPositionTicks ?? e.Session.PlayState?.PositionTicks;
+        var mediaSourceId = e.MediaSourceId ?? e.Session.PlayState?.MediaSourceId;
+        var paused = e.IsPaused || (e.Session.PlayState?.IsPaused ?? false);
+        RecordPositionSnapshot(e.Session.Id, item.InternalId, positionTicks, paused);
+
         // A remote PlayNow command can make Emby Web report more than one
         // start while it tears down the old player and waits for an external
         // transcode. Treat every matching report inside the transition window
         // as an acknowledgement instead of relaying it back to the sender.
-        if (IsExpectedPlaybackTransition(e.Session.Id, e.Item.InternalId))
+        if (IsExpectedPlaybackTransition(e.Session.Id, item.InternalId))
         {
             return;
         }
 
         CancelPlaybackTransition(e.Session.Id);
-
-        var item = e.Item;
-        var positionTicks = e.PlaybackPositionTicks ?? e.Session.PlayState?.PositionTicks;
-        var mediaSourceId = e.MediaSourceId ?? e.Session.PlayState?.MediaSourceId;
-        var paused = e.IsPaused || (e.Session.PlayState?.IsPaused ?? false);
 
         QueuePartyWork(partyId, state => RelayPlaybackAsync(
             partyId,
@@ -200,6 +209,15 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
         if (!TryGetPartyId(e.Session, out var partyId))
         {
             return;
+        }
+
+        var itemId = e.Item?.InternalId ?? e.Session.FullNowPlayingItem?.InternalId;
+        var reportedPosition = e.PlaybackPositionTicks ?? e.Session.PlayState?.PositionTicks;
+        var reportedPaused = e.EventName == ProgressEvent.Pause ||
+            (e.EventName != ProgressEvent.Unpause && (e.IsPaused || (e.Session.PlayState?.IsPaused ?? false)));
+        if (itemId.HasValue)
+        {
+            RecordPositionSnapshot(e.Session.Id, itemId.Value, reportedPosition, reportedPaused);
         }
 
         switch (e.EventName)
@@ -223,7 +241,8 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
                 break;
 
             case ProgressEvent.StateChange:
-                if (!IsSuppressed(e.Session.Id, RelayEvent.StateChange) &&
+                if (!IsPlaybackTransitionActive(e.Session.Id) &&
+                    !IsSuppressed(e.Session.Id, RelayEvent.StateChange) &&
                     e.PlaybackPositionTicks.HasValue)
                 {
                     QueuePartyWork(partyId, state => RelayPlaystateAsync(
@@ -234,17 +253,21 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
 
             case ProgressEvent.TimeUpdate:
                 QueuePartyWork(partyId, state => CorrectDriftAsync(
-                    partyId, state, e.Session,
-                    e.PlaybackPositionTicks ?? e.Session.PlayState?.PositionTicks));
+                    partyId, state, e.Session, reportedPosition));
                 break;
         }
     }
 
     private void OnPlaybackStopped(object sender, PlaybackStopEventArgs e)
     {
+        if (!string.IsNullOrWhiteSpace(e.Session?.Id))
+        {
+            _positionSnapshots.TryRemove(e.Session!.Id, out _);
+        }
+
         if (e.IsAutomated || e.PlayedToCompletion ||
             !TryGetPartyId(e.Session, out var partyId) ||
-            IsPlaybackTransitionActive(e.Session.Id) ||
+            IsPlaybackTransitionActive(e.Session!.Id) ||
             IsSuppressed(e.Session.Id, RelayEvent.Stop))
         {
             return;
@@ -414,6 +437,8 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
             Suppress(target.Id, RelayEvent.Pause);
         }
 
+        MarkSeekCooldown(target.Id);
+
         var request = new PlayRequest
         {
             ItemIds = new[] { item.InternalId },
@@ -566,7 +591,11 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
             return;
         }
 
+        var sourceItemId = source.FullNowPlayingItem.InternalId;
         var sourcePaused = source.PlayState?.IsPaused ?? false;
+        var estimatedSourceTicks = EstimateLivePositionTicks(
+            source.Id, sourceItemId, sourcePositionTicks, now);
+
         foreach (var target in GetPartySessions(partyId).Where(target => !SameSession(source, target)))
         {
             if (!IsControllable(target))
@@ -574,22 +603,28 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
                 continue;
             }
 
-            if (target.FullNowPlayingItem?.InternalId != source.FullNowPlayingItem.InternalId)
+            if (target.FullNowPlayingItem?.InternalId != sourceItemId)
             {
                 state.DriftBreaches.TryRemove(target.Id, out _);
                 await BringTargetToPlaybackAsync(
                         source,
                         target,
                         source.FullNowPlayingItem,
-                        sourcePositionTicks,
+                        estimatedSourceTicks,
                         source.PlayState?.MediaSourceId,
                         sourcePaused)
                     .ConfigureAwait(false);
                 continue;
             }
 
+            if (IsPlaybackTransitionActive(target.Id) || IsInSeekCooldown(target.Id, now))
+            {
+                state.DriftBreaches.TryRemove(target.Id, out _);
+                continue;
+            }
+
             await CorrectTargetDriftAsync(
-                    state, source, target, sourcePositionTicks, sourcePaused)
+                    state, source, target, sourceItemId, estimatedSourceTicks, sourcePaused, now)
                 .ConfigureAwait(false);
         }
     }
@@ -598,13 +633,19 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
         PartyRelayState state,
         SessionInfo source,
         SessionInfo target,
+        long itemId,
         long? sourcePositionTicks,
-        bool sourcePaused)
+        bool sourcePaused,
+        DateTimeOffset now)
     {
-        if (sourcePositionTicks.HasValue)
+        // Emby clients report TimeUpdate every 5-10 seconds on independent timers.
+        // Comparing raw SessionInfo.PlayState.PositionTicks without extrapolating
+        // elapsed playback time makes perfectly synced followers appear several
+        // seconds behind, causing constant false seeks and rebuffering loops.
+        if (sourcePositionTicks.HasValue &&
+            TryEstimateTargetLivePositionTicks(target.Id, itemId, now, out var targetPositionTicks))
         {
-            var driftTicks = Math.Abs(
-                (target.PlayState?.PositionTicks ?? 0) - sourcePositionTicks.Value);
+            var driftTicks = Math.Abs(targetPositionTicks - sourcePositionTicks.Value);
             var shouldSeek = false;
 
             if (driftTicks > HardDriftTicks)
@@ -630,8 +671,12 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
             if (shouldSeek)
             {
                 await SendPlaystateAsync(
-                        source, target, PlaystateCommand.Seek, sourcePositionTicks,
-                        RelayEvent.StateChange)
+                        source,
+                        target,
+                        PlaystateCommand.Seek,
+                        sourcePositionTicks,
+                        RelayEvent.StateChange,
+                        seekToleranceTicks: SoftDriftTicks)
                     .ConfigureAwait(false);
             }
         }
@@ -645,13 +690,23 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
         long? sourcePositionTicks,
         bool sourcePaused)
     {
+        var now = DateTimeOffset.UtcNow;
+        var itemId = source.FullNowPlayingItem?.InternalId;
+        var estimatedTargetTicks = itemId.HasValue &&
+            TryEstimateTargetLivePositionTicks(target.Id, itemId.Value, now, out var liveTargetTicks)
+            ? liveTargetTicks
+            : target.PlayState?.PositionTicks ?? 0;
+
         if (sourcePositionTicks.HasValue &&
-            Math.Abs((target.PlayState?.PositionTicks ?? 0) - sourcePositionTicks.Value) >
-            HardDriftTicks)
+            Math.Abs(estimatedTargetTicks - sourcePositionTicks.Value) > HardDriftTicks)
         {
             await SendPlaystateAsync(
-                    source, target, PlaystateCommand.Seek, sourcePositionTicks,
-                    RelayEvent.StateChange)
+                    source,
+                    target,
+                    PlaystateCommand.Seek,
+                    sourcePositionTicks,
+                    RelayEvent.StateChange,
+                    seekToleranceTicks: SoftDriftTicks)
                 .ConfigureAwait(false);
         }
 
@@ -678,9 +733,15 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
         SessionInfo target,
         PlaystateCommand command,
         long? positionTicks,
-        string relayEvent)
+        string relayEvent,
+        long? seekToleranceTicks = null)
     {
         Suppress(target.Id, relayEvent);
+        if (command == PlaystateCommand.Seek)
+        {
+            MarkSeekCooldown(target.Id);
+        }
+
         try
         {
             await _sessionManager.SendPlaystateCommand(
@@ -689,7 +750,8 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
                     new PlaystateRequest
                     {
                         Command = command,
-                        SeekPositionTicks = positionTicks
+                        SeekPositionTicks = positionTicks,
+                        SeekToleranceTicks = seekToleranceTicks
                     },
                     _stopping.Token)
                 .ConfigureAwait(false);
@@ -768,10 +830,93 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
         }
 
         _playbackTransitions.TryRemove(sessionId, out _);
+        _positionSnapshots.TryRemove(sessionId, out _);
+        _seekCooldowns.TryRemove(sessionId, out _);
         _suppressions.TryRemove(SuppressionKey(sessionId, RelayEvent.Stop), out _);
         _suppressions.TryRemove(SuppressionKey(sessionId, RelayEvent.Pause), out _);
         _suppressions.TryRemove(SuppressionKey(sessionId, RelayEvent.Unpause), out _);
         _suppressions.TryRemove(SuppressionKey(sessionId, RelayEvent.StateChange), out _);
+    }
+
+    private void RecordPositionSnapshot(
+        string? sessionId,
+        long itemId,
+        long? positionTicks,
+        bool isPaused)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId) || !positionTicks.HasValue)
+        {
+            return;
+        }
+
+        _positionSnapshots[sessionId!] = new PlaybackPositionSnapshot(
+            itemId,
+            positionTicks.Value,
+            isPaused,
+            DateTimeOffset.UtcNow);
+    }
+
+    private long? EstimateLivePositionTicks(
+        string sessionId,
+        long itemId,
+        long? fallbackTicks,
+        DateTimeOffset now)
+    {
+        if (TryEstimateTargetLivePositionTicks(sessionId, itemId, now, out var liveTicks))
+        {
+            return liveTicks;
+        }
+
+        return fallbackTicks;
+    }
+
+    private bool TryEstimateTargetLivePositionTicks(
+        string sessionId,
+        long itemId,
+        DateTimeOffset now,
+        out long estimatedTicks)
+    {
+        if (_positionSnapshots.TryGetValue(sessionId, out var snapshot) &&
+            snapshot.ItemId == itemId)
+        {
+            var age = now - snapshot.ReportedAt;
+            if (age >= TimeSpan.Zero && age <= MaxPositionExtrapolationAge)
+            {
+                estimatedTicks = snapshot.IsPaused
+                    ? snapshot.PositionTicks
+                    : snapshot.PositionTicks + age.Ticks;
+                return true;
+            }
+        }
+
+        estimatedTicks = 0;
+        return false;
+    }
+
+    private void MarkSeekCooldown(string sessionId)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId))
+        {
+            return;
+        }
+
+        _seekCooldowns[sessionId] = DateTimeOffset.UtcNow.Add(SeekCooldown);
+    }
+
+    private bool IsInSeekCooldown(string sessionId, DateTimeOffset now)
+    {
+        if (!_seekCooldowns.TryGetValue(sessionId, out var until))
+        {
+            return false;
+        }
+
+        if (until > now)
+        {
+            return true;
+        }
+
+        _seekCooldowns.TryRemove(sessionId, out _);
+        return false;
     }
 
     private static bool SameSession(SessionInfo left, SessionInfo right)
@@ -945,6 +1090,29 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
         public long ItemId { get; }
 
         public DateTimeOffset ExpiresAt { get; }
+    }
+
+    private sealed class PlaybackPositionSnapshot
+    {
+        public PlaybackPositionSnapshot(
+            long itemId,
+            long positionTicks,
+            bool isPaused,
+            DateTimeOffset reportedAt)
+        {
+            ItemId = itemId;
+            PositionTicks = positionTicks;
+            IsPaused = isPaused;
+            ReportedAt = reportedAt;
+        }
+
+        public long ItemId { get; }
+
+        public long PositionTicks { get; }
+
+        public bool IsPaused { get; }
+
+        public DateTimeOffset ReportedAt { get; }
     }
 
     private static class RelayEvent

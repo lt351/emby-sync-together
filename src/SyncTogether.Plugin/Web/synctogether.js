@@ -270,11 +270,23 @@ define([
             '所选设备正在播放时以它为准同步其他人；未播放时让它追上房间里正在播放的进度'
         );
         resyncButton.addEventListener('click', function () { instance.resyncParty(party.Id); });
-        var copyButton = createEmbyButton('raised st-primary emby-button', '复制房间口令');
-        copyButton.addEventListener('click', function () { instance.copyCode(party.Id, copyButton); });
+        var copyInviteButton = createEmbyButton(
+            'raised st-primary emby-button',
+            '复制邀请链接',
+            '复制普通用户可直接打开加入房间的专属链接'
+        );
+        copyInviteButton.addEventListener('click', function () {
+            var inviteUrl = ApiClient.getUrl('SyncTogether/App') + '?syncParty=' + encodeURIComponent(party.Id);
+            instance.copyCode(inviteUrl, copyInviteButton, '邀请链接已复制，普通用户打开即可加入房间。');
+        });
+        var copyButton = createEmbyButton('button-flat emby-button', '复制房间口令');
+        copyButton.addEventListener('click', function () {
+            instance.copyCode(party.Id, copyButton, '房间口令已复制。');
+        });
         var leaveButton = createEmbyButton('raised st-danger emby-button', '离开房间');
         leaveButton.addEventListener('click', instance.leaveParty.bind(instance));
         actions.appendChild(resyncButton);
+        actions.appendChild(copyInviteButton);
         actions.appendChild(copyButton);
         actions.appendChild(leaveButton);
 
@@ -339,20 +351,20 @@ define([
         }, '校准完成：房间内的播放内容与进度已对齐。');
     };
 
-    View.prototype.copyCode = function (partyId, button) {
+    View.prototype.copyCode = function (text, button, message) {
         var instance = this;
         function copied() {
             var span = button.querySelector('span');
             var oldText = span.textContent;
             span.textContent = '已复制';
-            instance.showNotice('房间口令已复制。', 'success');
+            instance.showNotice(message || '已复制。', 'success');
             setTimeout(function () { span.textContent = oldText; }, 1400);
         }
 
         if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext) {
-            navigator.clipboard.writeText(partyId).then(copied).catch(function () { instance.legacyCopy(partyId, copied); });
+            navigator.clipboard.writeText(text).then(copied).catch(function () { instance.legacyCopy(text, copied); });
         } else {
-            instance.legacyCopy(partyId, copied);
+            instance.legacyCopy(text, copied);
         }
     };
 

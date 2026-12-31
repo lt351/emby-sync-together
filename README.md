@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img alt="版本 0.5.0" src="https://img.shields.io/badge/version-0.5.0-52b54b">
+  <img alt="版本 0.5.1" src="https://img.shields.io/badge/version-0.5.1-52b54b">
   <img alt="Emby 4.11.0.13" src="https://img.shields.io/badge/Emby-4.11.0.13-52b54b">
   <img alt=".NET Standard 2.0" src="https://img.shields.io/badge/.NET_Standard-2.0-512BD4">
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-blue"></a>
@@ -20,20 +20,20 @@ Sync Together 是一个轻量级 Emby 服务端插件，在插件内部独立维
 
 相比直接依赖 Emby 内部的 Party API，独立房间引擎彻底避免了 Emby `4.11.x` 中 `PartyInfo` / `PartyEventArgs` 接口变更导致的兼容问题，也避免与 Emby 4.11 内置的原生 Party 中继发生指令冲突或重复下发。
 
-插件页面直接注册到 Emby 的左侧菜单和用户菜单；页面、样式、脚本及同步引擎全部封装在 `SyncTogether.dll` 中。
+插件同时提供 Emby 原生插件页与独立房间页（`/emby/SyncTogether/App`，普通用户无需管理员权限即可直接访问）；页面、样式、脚本及同步引擎全部封装在 `SyncTogether.dll` 中。
 
 ## 功能
 
-- 原生 Emby 房间管理页面，实时显示房间成员与各设备播放状态
-- 创建房间、复制口令、跨账号加入和离开
+- 原生 Emby 房间管理页面 + 普通用户可用的独立房间页（`/emby/SyncTogether/App`）
+- 创建房间、一键复制邀请链接/口令、跨账号加入和离开
 - 自动识别当前账号的可控播放设备，会话断开后自动清理房间成员
 - 同步播放、暂停、继续、跳转和停止（支持 Emby 4.11 `PlayRequest.IsPaused` 原生暂停起播）
 - 切换剧集或影片时自动跟随，并保留音轨、字幕与媒体源选择
 - 播放器内校准：暂停、继续或拖动进度条时立即校准其他设备
-- 自动漂移修正：
-  - 小于 `800 ms`：忽略，避免频繁跳动
-  - `800 ms～2 s`：连续两次出现后修正
-  - 大于 `2 s`：立即修正
+- 自动漂移修正（结合实时进度推算、Emby 4.11 `SeekToleranceTicks` 与 8 秒防抖冷却）：
+  - 小于 `1.5 s`：忽略，避免频繁跳动与重新缓冲
+  - `1.5 s～3 s`：连续两次出现后修正
+  - 大于 `3 s`：立即修正
 - 房间页提供“立即校准”入口，双向可用：所选设备在播放时作为基准，未播放时追上房间进度
 - 单 DLL 安装，不创建额外容器、端口或数据库
 

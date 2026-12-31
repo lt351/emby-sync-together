@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using MediaBrowser.Controller.Net;
 using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.IO;
 using MediaBrowser.Model.Services;
 
 namespace SyncTogether.Plugin;
@@ -12,16 +14,43 @@ public sealed class SyncTogetherService : IService, IRequiresRequest
 {
     private readonly ISessionManager _sessionManager;
     private readonly IAuthorizationContext _authorizationContext;
+    private readonly IHttpResultFactory _resultFactory;
 
     public SyncTogetherService(
         ISessionManager sessionManager,
-        IAuthorizationContext authorizationContext)
+        IAuthorizationContext authorizationContext,
+        IHttpResultFactory resultFactory)
     {
         _sessionManager = sessionManager;
         _authorizationContext = authorizationContext;
+        _resultFactory = resultFactory;
     }
 
     public IRequest Request { get; set; } = null!;
+
+    public Task<object> Get(GetSyncTogetherApp request)
+    {
+        var resourceName = typeof(Plugin).Namespace + ".Web.app.html";
+        return _resultFactory.GetStaticResult(
+            Request,
+            Guid.Empty,
+            null,
+            null,
+            "text/html; charset=utf-8",
+            (_, _, _) =>
+            {
+                Stream stream = typeof(Plugin).Assembly.GetManifestResourceStream(resourceName)
+                    ?? throw new InvalidOperationException("Embedded SyncTogether standalone page was not found.");
+                return Task.FromResult(new StreamHandler
+                {
+                    Stream = stream,
+                    Length = stream.Length,
+                    TotalLength = stream.Length
+                });
+            },
+            null,
+            false);
+    }
 
     public object Get(GetSyncTogetherStatus request)
     {

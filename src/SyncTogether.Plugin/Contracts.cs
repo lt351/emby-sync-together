@@ -45,6 +45,11 @@ public sealed class ResyncSyncTogetherParty
     public string SessionId { get; set; } = string.Empty;
 }
 
+[Route("/SyncTogether/App", "GET", Summary = "Serves the standalone watch-party page accessible to all Emby users")]
+public sealed class GetSyncTogetherApp
+{
+}
+
 public sealed class SyncTogetherStatusDto
 {
     public string Engine { get; set; } = "sync-together-server-relay";
@@ -53,9 +58,9 @@ public sealed class SyncTogetherStatusDto
 
     public bool AutomaticDriftCorrection { get; set; } = true;
 
-    public int SoftDriftThresholdMs { get; set; } = 800;
+    public int SoftDriftThresholdMs { get; set; } = 1500;
 
-    public int HardDriftThresholdMs { get; set; } = 2000;
+    public int HardDriftThresholdMs { get; set; } = 3000;
 
     public string PluginVersion { get; set; } = string.Empty;
 
