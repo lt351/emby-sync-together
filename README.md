@@ -6,8 +6,8 @@
 </p>
 
 <p align="center">
-  <img alt="版本 0.4.3" src="https://img.shields.io/badge/version-0.4.3-52b54b">
-  <img alt="Emby 4.9.x" src="https://img.shields.io/badge/Emby-4.9.x-52b54b">
+  <img alt="版本 0.5.0" src="https://img.shields.io/badge/version-0.5.0-52b54b">
+  <img alt="Emby 4.11.0.13" src="https://img.shields.io/badge/Emby-4.11.0.13-52b54b">
   <img alt=".NET Standard 2.0" src="https://img.shields.io/badge/.NET_Standard-2.0-512BD4">
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-blue"></a>
 </p>
@@ -16,17 +16,19 @@
 
 ## 项目简介
 
-Emby 4.9.x 内置的 Party API 只负责保存房间成员关系，本身不会转发播放状态。Sync Together 在此基础上增加服务端播放中继，让不同账号、不同地点的 Emby 客户端保持相同的影片、进度和暂停状态。
+Sync Together 是一个轻量级 Emby 服务端插件，在插件内部独立维护同步观影房间与播放中继，让不同账号、不同地点的 Emby 客户端保持相同的影片、进度、音轨/字幕选择和暂停状态。
+
+相比直接依赖 Emby 内部的 Party API，独立房间引擎彻底避免了 Emby `4.11.x` 中 `PartyInfo` / `PartyEventArgs` 接口变更导致的兼容问题，也避免与 Emby 4.11 内置的原生 Party 中继发生指令冲突或重复下发。
 
 插件页面直接注册到 Emby 的左侧菜单和用户菜单；页面、样式、脚本及同步引擎全部封装在 `SyncTogether.dll` 中。
 
 ## 功能
 
-- 原生 Emby 房间管理页面
+- 原生 Emby 房间管理页面，实时显示房间成员与各设备播放状态
 - 创建房间、复制口令、跨账号加入和离开
-- 自动识别当前账号的可控播放设备
-- 同步播放、暂停、继续、跳转和停止
-- 切换剧集或影片时自动跟随
+- 自动识别当前账号的可控播放设备，会话断开后自动清理房间成员
+- 同步播放、暂停、继续、跳转和停止（支持 Emby 4.11 `PlayRequest.IsPaused` 原生暂停起播）
+- 切换剧集或影片时自动跟随，并保留音轨、字幕与媒体源选择
 - 播放器内校准：暂停、继续或拖动进度条时立即校准其他设备
 - 自动漂移修正：
   - 小于 `800 ms`：忽略，避免频繁跳动
@@ -39,7 +41,7 @@ Emby 4.9.x 内置的 Party API 只负责保存房间成员关系，本身不会�
 
 ![异地一起看房间与播放设备管理界面](docs/assets/sync-together-room.png)
 
-房间成员、共享口令、备用校准和当前账号的可控播放设备集中显示在 Emby 原生页面中。
+房间成员、共享口令、立即校准和当前账号的可控播放设备集中显示在 Emby 原生页面中。
 
 ## 工作方式
 
@@ -51,14 +53,15 @@ Emby 客户端 A ──播放事件──┐
 Emby 客户端 B ◀─远程命令──┘
 ```
 
-插件监听 Emby 的播放事件，以最近主动操作的房间成员作为同步基准，通过 Emby 已有的远程控制通道向其他成员发送命令。媒体文件仍由各客户端直接从原 Emby Server 播放，插件不转发视频流。
+插件监听 Emby 的播放与会话事件，以最近主动操作的房间成员作为同步基准，通过 Emby 已有的远程控制通道向其他成员发送命令。媒体文件仍由各客户端直接从原 Emby Server 播放，插件不转发视频流。
 
 ## 兼容性
 
 | 项目 | 状态 |
 | --- | --- |
-| Emby Server `4.9.3.0` | 已验证 |
-| Emby Server `4.9.x` | 设计目标，其他小版本有待验证 |
+| Emby Server `4.11.0.13` | 已适配并编译验证 |
+| Emby Server `4.10.x` / `4.11.x` | 设计目标（不依赖易变的原生 Party API） |
+| Emby Server `4.9.3.0` | 历史版本已验证 |
 | Emby Web | 已验证 |
 | 支持 Emby 远程控制的客户端 | 可加入房间 |
 | 不支持远程控制的会话 | 页面显示，但不可选择 |
@@ -78,6 +81,16 @@ Emby 客户端 B ◀─远程命令──┘
 4. 刷新 Emby Web，在左侧菜单或用户菜单中打开 **异地一起看**。
 
 Docker 或 NAS 环境中，请将 DLL 放入映射到容器 `/config/plugins` 的宿主机目录。
+
+### 从源码构建
+
+将目标 Emby 服务端 `system/` 目录中的 `MediaBrowser.Common.dll`、`MediaBrowser.Controller.dll`、`MediaBrowser.Model.dll` 放到 `vendor/emby-4.11.0.13/`（或通过 `-p:EmbyAssemblyDir=...` 指定目录），然后执行：
+
+```bash
+dotnet build src/SyncTogether.Plugin/SyncTogether.Plugin.csproj -c Release
+```
+
+如需针对其他版本编译，可传入 `-p:EmbyVersion=<版本号>` 或 `-p:EmbyAssemblyDir=<程序集目录>`。
 
 ### 使用方法
 
@@ -99,6 +112,7 @@ Docker 或 NAS 环境中，请将 DLL 放入映射到容器 `/config/plugins` �
 │   ├── Contracts.cs              # 插件 HTTP API
 │   ├── PartyPlaybackSynchronizer.cs
 │   ├── Plugin.cs
+│   ├── SyncRoomStore.cs          # 独立内存房间与成员状态管理
 │   └── SyncTogetherService.cs
 ├── Directory.Build.props
 └── README.md

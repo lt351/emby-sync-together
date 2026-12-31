@@ -26,23 +26,33 @@ public sealed class SyncTogetherService : IService, IRequiresRequest
     public object Get(GetSyncTogetherStatus request)
     {
         var auth = GetAuth();
-        var sessions = _sessionManager.Sessions
+        var allSessions = _sessionManager.Sessions.ToArray();
+        var sessionsById = IndexSessions(allSessions);
+        SyncRoomStore.Instance.PruneInactiveSessions(
+            new HashSet<string>(sessionsById.Keys, StringComparer.OrdinalIgnoreCase));
+
+        var userSessions = allSessions
             .Where(session => session.UserInternalId == auth.UserId)
             .OrderByDescending(session => session.LastActivityDate)
+            .ToArray();
+
+        var sessions = userSessions
             .Select(MapSession)
             .ToArray();
 
-        // Native party discovery is global to the server. Only return rooms that
-        // already contain one of the caller's own sessions so Status cannot be
-        // used to enumerate other users' private rooms or devices.
-        var parties = _sessionManager.GetParties().Items
-            .Where(party => party.Sessions.Any(session => session.UserInternalId == auth.UserId))
-            .Select(MapParty)
+        // Only return rooms that already contain one of the caller's own
+        // sessions so Status cannot be used to enumerate other users'
+        // private rooms or devices.
+        var parties = SyncRoomStore.Instance
+            .GetRoomsForSessions(userSessions.Select(session => session.Id))
+            .Select(room => MapParty(room, sessionsById))
             .ToArray();
 
         return new SyncTogetherStatusDto
         {
-            PluginVersion = Plugin.Instance?.Version.ToString() ?? "0.4.1",
+            PluginVersion = Plugin.Instance?.Version.ToString()
+                ?? typeof(Plugin).Assembly.GetName().Version?.ToString()
+                ?? "0.5.0",
             Sessions = sessions,
             Parties = parties
         };
@@ -55,9 +65,10 @@ public sealed class SyncTogetherService : IService, IRequiresRequest
         EnsureControllable(session);
 
         var name = NormalizeName(request.Name, auth.User?.Name ?? "Watch Party");
-        var result = _sessionManager.CreateParty(session, name);
+        var room = SyncRoomStore.Instance.CreateRoom(session.Id, name);
+        var sessionsById = IndexSessions(_sessionManager.Sessions);
 
-        return new SyncPartyResultDto { Party = MapParty(RequireParty(result)) };
+        return new SyncPartyResultDto { Party = MapParty(room, sessionsById) };
     }
 
     public object Post(JoinSyncTogetherParty request)
@@ -72,25 +83,17 @@ public sealed class SyncTogetherService : IService, IRequiresRequest
         }
 
         var partyId = request.PartyId.Trim();
+        var room = SyncRoomStore.Instance.JoinRoom(session.Id, partyId);
+        var sessionsById = IndexSessions(_sessionManager.Sessions);
 
-        // A session belongs to one party at a time. A device that already
-        // created its own room would otherwise stay there, leaving two
-        // single-member rooms that can never relay to each other.
-        if (!string.IsNullOrWhiteSpace(session.PartyId) &&
-            !string.Equals(session.PartyId, partyId, StringComparison.OrdinalIgnoreCase))
-        {
-            _sessionManager.LeaveParty(session);
-        }
-
-        var result = _sessionManager.JoinParty(session, partyId);
-        return new SyncPartyResultDto { Party = MapParty(RequireParty(result)) };
+        return new SyncPartyResultDto { Party = MapParty(room, sessionsById) };
     }
 
     public object Post(LeaveSyncTogetherParty request)
     {
         var auth = GetAuth();
         var session = GetOwnedSession(auth, request.SessionId);
-        _sessionManager.LeaveParty(session);
+        SyncRoomStore.Instance.LeaveRoom(session.Id);
 
         return new { Success = true };
     }
@@ -102,8 +105,9 @@ public sealed class SyncTogetherService : IService, IRequiresRequest
         EnsureControllable(session);
 
         var partyId = request.PartyId?.Trim() ?? string.Empty;
+        var currentPartyId = SyncRoomStore.Instance.GetRoomId(session.Id);
         if (string.IsNullOrWhiteSpace(partyId) ||
-            !string.Equals(session.PartyId, partyId, StringComparison.OrdinalIgnoreCase))
+            !string.Equals(currentPartyId, partyId, StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException(
                 "The selected session is not a member of this watch party.");
@@ -173,21 +177,38 @@ public sealed class SyncTogetherService : IService, IRequiresRequest
         return normalized.Length <= 64 ? normalized : normalized.Substring(0, 64);
     }
 
-    private static PartyInfo RequireParty(PartyInfoResult result)
+    private static Dictionary<string, SessionInfo> IndexSessions(IEnumerable<SessionInfo> sessions)
     {
-        return result.PartyInfo ?? throw new InvalidOperationException(
-            "Emby's native party engine returned an empty result.");
+        var indexed = new Dictionary<string, SessionInfo>(StringComparer.OrdinalIgnoreCase);
+        foreach (var session in sessions)
+        {
+            if (!string.IsNullOrWhiteSpace(session.Id))
+            {
+                indexed[session.Id] = session;
+            }
+        }
+
+        return indexed;
     }
 
-    private static SyncPartyDto MapParty(PartyInfo party)
+    private static SyncPartyDto MapParty(
+        SyncRoomSnapshot room,
+        IReadOnlyDictionary<string, SessionInfo> sessionsById)
     {
+        var members = new List<SyncSessionDto>(room.SessionIds.Count);
+        foreach (var sessionId in room.SessionIds)
+        {
+            if (sessionsById.TryGetValue(sessionId, out var session))
+            {
+                members.Add(MapSession(session));
+            }
+        }
+
         return new SyncPartyDto
         {
-            Id = party.Id ?? string.Empty,
-            Name = party.Name ?? "Watch Party",
-            Sessions = party.Sessions
-                .Select(MapSession)
-                .ToArray()
+            Id = room.Id,
+            Name = room.Name,
+            Sessions = members.ToArray()
         };
     }
 
@@ -202,7 +223,7 @@ public sealed class SyncTogetherService : IService, IRequiresRequest
             DeviceName = session.DeviceName ?? string.Empty,
             IsActive = session.IsActive,
             SupportsRemoteControl = session.SupportsRemoteControl,
-            PartyId = session.PartyId ?? string.Empty,
+            PartyId = SyncRoomStore.Instance.GetRoomId(session.Id),
             LastActivityDate = session.LastActivityDate,
             NowPlayingItemId = session.NowPlayingItem?.Id ?? string.Empty,
             NowPlayingName = session.NowPlayingItem?.Name ?? string.Empty,

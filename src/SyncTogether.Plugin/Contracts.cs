@@ -47,7 +47,7 @@ public sealed class ResyncSyncTogetherParty
 
 public sealed class SyncTogetherStatusDto
 {
-    public string Engine { get; set; } = "emby-party-server-relay";
+    public string Engine { get; set; } = "sync-together-server-relay";
 
     public bool PlaybackSyncEnabled { get; set; } = true;
 

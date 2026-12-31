@@ -71,7 +71,8 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
             var item = source.FullNowPlayingItem;
             state.LeaderSessionId = source.Id;
             state.LastDriftCheck = DateTimeOffset.UtcNow;
-            var positionTicks = source.PlayState.PositionTicks;
+            var positionTicks = source.PlayState?.PositionTicks;
+            var sourcePaused = source.PlayState?.IsPaused ?? false;
             var targets = GetPartySessions(partyId)
                 .Where(target => !SameSession(source, target) && IsControllable(target))
                 .ToArray();
@@ -89,7 +90,7 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
                             .ConfigureAwait(false);
                     }
 
-                    await AlignPauseStateAsync(source, target, source.PlayState.IsPaused)
+                    await AlignPauseStateAsync(source, target, sourcePaused)
                         .ConfigureAwait(false);
                 }
                 else
@@ -104,8 +105,8 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
                             target,
                             item,
                             positionTicks,
-                            source.PlayState.MediaSourceId,
-                            source.PlayState.IsPaused)
+                            source.PlayState?.MediaSourceId,
+                            sourcePaused)
                         .ConfigureAwait(false);
                 }
             }
@@ -154,8 +155,9 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
         _sessionManager.PlaybackStart += OnPlaybackStart;
         _sessionManager.PlaybackProgress += OnPlaybackProgress;
         _sessionManager.PlaybackStopped += OnPlaybackStopped;
-        _sessionManager.AddedToParty += OnAddedToParty;
-        _sessionManager.RemovedFromParty += OnRemovedFromParty;
+        _sessionManager.SessionEnded += OnSessionEnded;
+        SyncRoomStore.Instance.SessionJoined += OnSessionJoinedRoom;
+        SyncRoomStore.Instance.SessionLeft += OnSessionLeftRoom;
         _logger.Info("SyncTogether playback relay started", Array.Empty<object>());
     }
 
@@ -179,9 +181,9 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
         CancelPlaybackTransition(e.Session.Id);
 
         var item = e.Item;
-        var positionTicks = e.PlaybackPositionTicks ?? e.Session.PlayState.PositionTicks;
-        var mediaSourceId = e.MediaSourceId ?? e.Session.PlayState.MediaSourceId;
-        var paused = e.IsPaused || e.Session.PlayState.IsPaused;
+        var positionTicks = e.PlaybackPositionTicks ?? e.Session.PlayState?.PositionTicks;
+        var mediaSourceId = e.MediaSourceId ?? e.Session.PlayState?.MediaSourceId;
+        var paused = e.IsPaused || (e.Session.PlayState?.IsPaused ?? false);
 
         QueuePartyWork(partyId, state => RelayPlaybackAsync(
             partyId,
@@ -233,7 +235,7 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
             case ProgressEvent.TimeUpdate:
                 QueuePartyWork(partyId, state => CorrectDriftAsync(
                     partyId, state, e.Session,
-                    e.PlaybackPositionTicks ?? e.Session.PlayState.PositionTicks));
+                    e.PlaybackPositionTicks ?? e.Session.PlayState?.PositionTicks));
                 break;
         }
     }
@@ -251,32 +253,38 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
         QueuePartyWork(partyId, state => RelayStopAsync(partyId, state, e.Session));
     }
 
-    private void OnAddedToParty(object sender, PartyEventArgs e)
+    private void OnSessionEnded(object sender, SessionEventArgs e)
     {
-        var partyId = e.PartyInfo?.Id;
-        var joinedSessionId = e.SessionInfo?.Id;
+        var sessionId = e.SessionInfo?.Id;
+        if (string.IsNullOrWhiteSpace(sessionId))
+        {
+            return;
+        }
+
+        ClearSessionTracking(sessionId!);
+        SyncRoomStore.Instance.LeaveRoom(sessionId!);
+    }
+
+    private void OnSessionJoinedRoom(string partyId, string joinedSessionId)
+    {
         if (string.IsNullOrWhiteSpace(partyId) || string.IsNullOrWhiteSpace(joinedSessionId))
         {
             return;
         }
 
-        var currentPartyId = partyId!;
-        var currentSessionId = joinedSessionId!;
-        QueuePartyWork(currentPartyId, state => SynchronizeJoinedSessionAsync(
-            currentPartyId, state, currentSessionId));
+        QueuePartyWork(partyId, state => SynchronizeJoinedSessionAsync(
+            partyId, state, joinedSessionId));
     }
 
-    private void OnRemovedFromParty(object sender, PartyEventArgs e)
+    private void OnSessionLeftRoom(string partyId, string removedSessionId)
     {
-        var partyId = e.PartyInfo?.Id;
-        var removedSessionId = e.SessionInfo?.Id;
         if (string.IsNullOrWhiteSpace(partyId))
         {
             return;
         }
 
-        var currentPartyId = partyId!;
-        QueuePartyWork(currentPartyId, state =>
+        ClearSessionTracking(removedSessionId);
+        QueuePartyWork(partyId, state =>
         {
             if (string.Equals(state.LeaderSessionId, removedSessionId,
                     StringComparison.OrdinalIgnoreCase))
@@ -284,9 +292,11 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
                 state.LeaderSessionId = string.Empty;
             }
 
-            if (!GetPartySessions(currentPartyId).Any())
+            state.DriftBreaches.TryRemove(removedSessionId, out _);
+
+            if (!GetPartySessions(partyId).Any())
             {
-                _partyStates.TryRemove(currentPartyId, out _);
+                _partyStates.TryRemove(partyId, out _);
             }
 
             return Task.CompletedTask;
@@ -299,7 +309,7 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
         SessionInfo source,
         BaseItem item,
         long? positionTicks,
-        string mediaSourceId,
+        string? mediaSourceId,
         bool paused)
     {
         state.LeaderSessionId = source.Id;
@@ -361,9 +371,9 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
                 source,
                 target!,
                 source.FullNowPlayingItem,
-                source.PlayState.PositionTicks,
-                source.PlayState.MediaSourceId,
-                source.PlayState.IsPaused)
+                source.PlayState?.PositionTicks,
+                source.PlayState?.MediaSourceId,
+                source.PlayState?.IsPaused ?? false)
             .ConfigureAwait(false);
     }
 
@@ -372,7 +382,7 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
         SessionInfo target,
         BaseItem item,
         long? positionTicks,
-        string mediaSourceId,
+        string? mediaSourceId,
         bool paused)
     {
         if (!IsControllable(target))
@@ -399,15 +409,20 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
         Suppress(target.Id, RelayEvent.Stop);
         Suppress(target.Id, RelayEvent.StateChange);
         Suppress(target.Id, RelayEvent.Unpause);
+        if (paused)
+        {
+            Suppress(target.Id, RelayEvent.Pause);
+        }
 
         var request = new PlayRequest
         {
             ItemIds = new[] { item.InternalId },
             StartPositionTicks = positionTicks,
             PlayCommand = PlayCommand.PlayNow,
-            AudioStreamIndex = source.PlayState.AudioStreamIndex,
-            SubtitleStreamIndex = source.PlayState.SubtitleStreamIndex,
-            MediaSourceId = mediaSourceId
+            AudioStreamIndex = source.PlayState?.AudioStreamIndex,
+            SubtitleStreamIndex = source.PlayState?.SubtitleStreamIndex,
+            MediaSourceId = mediaSourceId,
+            IsPaused = paused
         };
 
         try
@@ -422,9 +437,12 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
             if (paused)
             {
                 await Task.Delay(600, _stopping.Token).ConfigureAwait(false);
-                await SendPlaystateAsync(
-                        source, target, PlaystateCommand.Pause, null, RelayEvent.Pause)
-                    .ConfigureAwait(false);
+                if (!(target.PlayState?.IsPaused ?? false))
+                {
+                    await SendPlaystateAsync(
+                            source, target, PlaystateCommand.Pause, null, RelayEvent.Pause)
+                        .ConfigureAwait(false);
+                }
             }
         }
         catch (OperationCanceledException) when (_stopping.IsCancellationRequested)
@@ -464,9 +482,9 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
                         source,
                         target,
                         source.FullNowPlayingItem,
-                        positionTicks ?? source.PlayState.PositionTicks,
-                        source.PlayState.MediaSourceId,
-                        command == PlaystateCommand.Pause || source.PlayState.IsPaused)
+                        positionTicks ?? source.PlayState?.PositionTicks,
+                        source.PlayState?.MediaSourceId,
+                        command == PlaystateCommand.Pause || (source.PlayState?.IsPaused ?? false))
                     .ConfigureAwait(false);
                 continue;
             }
@@ -484,9 +502,10 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
                     .ConfigureAwait(false);
             }
 
+            var targetPaused = target.PlayState?.IsPaused ?? false;
             if (command == PlaystateCommand.Seek ||
-                (command == PlaystateCommand.Pause && !target.PlayState.IsPaused) ||
-                (command == PlaystateCommand.Unpause && target.PlayState.IsPaused))
+                (command == PlaystateCommand.Pause && !targetPaused) ||
+                (command == PlaystateCommand.Unpause && targetPaused))
             {
                 var relayEvent = command == PlaystateCommand.Pause
                     ? RelayEvent.Pause
@@ -547,6 +566,7 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
             return;
         }
 
+        var sourcePaused = source.PlayState?.IsPaused ?? false;
         foreach (var target in GetPartySessions(partyId).Where(target => !SameSession(source, target)))
         {
             if (!IsControllable(target))
@@ -562,14 +582,14 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
                         target,
                         source.FullNowPlayingItem,
                         sourcePositionTicks,
-                        source.PlayState.MediaSourceId,
-                        source.PlayState.IsPaused)
+                        source.PlayState?.MediaSourceId,
+                        sourcePaused)
                     .ConfigureAwait(false);
                 continue;
             }
 
             await CorrectTargetDriftAsync(
-                    state, source, target, sourcePositionTicks, source.PlayState.IsPaused)
+                    state, source, target, sourcePositionTicks, sourcePaused)
                 .ConfigureAwait(false);
         }
     }
@@ -584,7 +604,7 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
         if (sourcePositionTicks.HasValue)
         {
             var driftTicks = Math.Abs(
-                target.PlayState.PositionTicks.GetValueOrDefault() - sourcePositionTicks.Value);
+                (target.PlayState?.PositionTicks ?? 0) - sourcePositionTicks.Value);
             var shouldSeek = false;
 
             if (driftTicks > HardDriftTicks)
@@ -626,7 +646,7 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
         bool sourcePaused)
     {
         if (sourcePositionTicks.HasValue &&
-            Math.Abs(target.PlayState.PositionTicks.GetValueOrDefault() - sourcePositionTicks.Value) >
+            Math.Abs((target.PlayState?.PositionTicks ?? 0) - sourcePositionTicks.Value) >
             HardDriftTicks)
         {
             await SendPlaystateAsync(
@@ -643,7 +663,8 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
         SessionInfo target,
         bool sourcePaused)
     {
-        if (sourcePaused != target.PlayState.IsPaused)
+        var targetPaused = target.PlayState?.IsPaused ?? false;
+        if (sourcePaused != targetPaused)
         {
             var command = sourcePaused ? PlaystateCommand.Pause : PlaystateCommand.Unpause;
             var relayEvent = sourcePaused ? RelayEvent.Pause : RelayEvent.Unpause;
@@ -721,15 +742,36 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
 
     private IEnumerable<SessionInfo> GetPartySessions(string partyId)
     {
+        var memberIds = SyncRoomStore.Instance.GetRoomSessionIds(partyId);
+        if (memberIds.Count == 0)
+        {
+            return Array.Empty<SessionInfo>();
+        }
+
+        var memberSet = new HashSet<string>(memberIds, StringComparer.OrdinalIgnoreCase);
         return _sessionManager.Sessions.Where(session =>
-            string.Equals(session.PartyId, partyId, StringComparison.OrdinalIgnoreCase) &&
+            !string.IsNullOrWhiteSpace(session.Id) &&
+            memberSet.Contains(session.Id) &&
             session.IsActive);
     }
 
-    private static bool TryGetPartyId(SessionInfo session, out string partyId)
+    private static bool TryGetPartyId(SessionInfo? session, out string partyId)
     {
-        partyId = session?.PartyId ?? string.Empty;
-        return !string.IsNullOrWhiteSpace(partyId);
+        return SyncRoomStore.Instance.TryGetRoomId(session?.Id, out partyId);
+    }
+
+    private void ClearSessionTracking(string sessionId)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId))
+        {
+            return;
+        }
+
+        _playbackTransitions.TryRemove(sessionId, out _);
+        _suppressions.TryRemove(SuppressionKey(sessionId, RelayEvent.Stop), out _);
+        _suppressions.TryRemove(SuppressionKey(sessionId, RelayEvent.Pause), out _);
+        _suppressions.TryRemove(SuppressionKey(sessionId, RelayEvent.Unpause), out _);
+        _suppressions.TryRemove(SuppressionKey(sessionId, RelayEvent.StateChange), out _);
     }
 
     private static bool SameSession(SessionInfo left, SessionInfo right)
@@ -869,8 +911,9 @@ public sealed class PartyPlaybackSynchronizer : IServerEntryPoint
         _sessionManager.PlaybackStart -= OnPlaybackStart;
         _sessionManager.PlaybackProgress -= OnPlaybackProgress;
         _sessionManager.PlaybackStopped -= OnPlaybackStopped;
-        _sessionManager.AddedToParty -= OnAddedToParty;
-        _sessionManager.RemovedFromParty -= OnRemovedFromParty;
+        _sessionManager.SessionEnded -= OnSessionEnded;
+        SyncRoomStore.Instance.SessionJoined -= OnSessionJoinedRoom;
+        SyncRoomStore.Instance.SessionLeft -= OnSessionLeftRoom;
         _stopping.Cancel();
         if (ReferenceEquals(Current, this))
         {

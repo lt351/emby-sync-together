@@ -1,5 +1,13 @@
 # 更新日志
 
+## 0.5.0 - 2026-12-31
+
+- 适配 Emby Server `4.11.0.13`：默认构建目标升级为 `4.11.0.13`，并支持通过 `EmbyVersion` / `EmbyAssemblyDir` 属性灵活指定目标程序集目录。
+- 新增独立的内存房间引擎 `SyncRoomStore`，不再依赖 Emby 内部 Party API，彻底解决 `4.11.x` 中 `PartyInfo.Sessions` / `PartyEventArgs.SessionInfo` 改为 `PartySessionInfo` 带来的破坏性变更，以及与 Emby 4.11 原生 Party 中继的双重下发冲突。
+- 监听 `ISessionManager.SessionEnded` 事件，设备离线或会话结束后自动移出房间并清理状态追踪。
+- 支持 Emby 4.11 `PlayRequest.IsPaused` 原生暂停起播，并为 `SessionInfo.PlayState` 全面补齐空值保护。
+- 优化 Emby Web 房间页面：使用标准 Custom Elements v1 方式创建 `emby-button`，后台轮询不再误清操作提示，并在房间卡片中实时展示成员列表及播放状态。
+
 ## 0.4.3 - 2026-08-14
 
 - 修复已在房间中时“加入房间”入口被隐藏的问题，误建房间后可直接加入对方房间。

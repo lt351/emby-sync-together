@@ -3,23 +3,25 @@
     <TargetFramework>netstandard2.0</TargetFramework>
     <AssemblyName>SyncTogether</AssemblyName>
     <RootNamespace>SyncTogether.Plugin</RootNamespace>
-    <Version>0.4.3</Version>
+    <Version>0.5.0</Version>
     <LangVersion>latest</LangVersion>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);1591</NoWarn>
+    <EmbyVersion Condition="'$(EmbyVersion)' == ''">4.11.0.13</EmbyVersion>
+    <EmbyAssemblyDir Condition="'$(EmbyAssemblyDir)' == ''">../../vendor/emby-$(EmbyVersion)</EmbyAssemblyDir>
   </PropertyGroup>
 
   <ItemGroup>
     <Reference Include="MediaBrowser.Common">
-      <HintPath>../../vendor/emby-4.9.3.0/MediaBrowser.Common.dll</HintPath>
+      <HintPath>$(EmbyAssemblyDir)/MediaBrowser.Common.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="MediaBrowser.Controller">
-      <HintPath>../../vendor/emby-4.9.3.0/MediaBrowser.Controller.dll</HintPath>
+      <HintPath>$(EmbyAssemblyDir)/MediaBrowser.Controller.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="MediaBrowser.Model">
-      <HintPath>../../vendor/emby-4.9.3.0/MediaBrowser.Model.dll</HintPath>
+      <HintPath>$(EmbyAssemblyDir)/MediaBrowser.Model.dll</HintPath>
       <Private>false</Private>
     </Reference>
   </ItemGroup>

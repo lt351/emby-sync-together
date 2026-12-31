@@ -30,6 +30,23 @@ define([
         return error.message || error.statusText || '请求失败，请稍后重试。';
     }
 
+    function createEmbyButton(className, label, title) {
+        var button;
+        try {
+            button = document.createElement('button', { is: 'emby-button' });
+        } catch (err) {
+            button = document.createElement('button');
+        }
+        button.type = 'button';
+        button.setAttribute('is', 'emby-button');
+        button.className = className;
+        var span = document.createElement('span');
+        span.textContent = label;
+        button.appendChild(span);
+        if (title) button.title = title;
+        return button;
+    }
+
     function View(view, params) {
         BaseView.apply(this, arguments);
 
@@ -106,7 +123,9 @@ define([
                     sessions.find(function (session) { return session.SupportsRemoteControl; });
                 instance.selectedSessionId = preferred ? preferred.Id : '';
             }
-            instance.showNotice('', '');
+            if (showLoader) {
+                instance.showNotice('', '');
+            }
             instance.render();
         }).catch(function (error) {
             instance.showNotice(errorMessage(error), 'error');
@@ -210,7 +229,8 @@ define([
         var title = document.createElement('h2');
         title.className = 'st-card-title';
         title.textContent = party.Name || '一起看房间';
-        var memberCount = (party.Sessions || []).length || 1;
+        var partySessions = party.Sessions || [];
+        var memberCount = partySessions.length || 1;
         var description = document.createElement('p');
         description.className = 'st-card-copy secondaryText';
         description.textContent = memberCount > 1
@@ -221,26 +241,38 @@ define([
         code.textContent = party.Id;
         code.setAttribute('aria-label', '房间口令');
 
+        var members = document.createElement('div');
+        members.className = 'st-members';
+        partySessions.forEach(function (member) {
+            var row = document.createElement('div');
+            row.className = 'st-member';
+            var label = document.createElement('span');
+            label.className = 'st-member-name';
+            var who = member.UserName ? member.UserName + ' · ' : '';
+            label.textContent = who + (member.DeviceName || member.Client || 'Emby 设备');
+            var state = document.createElement('span');
+            state.className = 'st-member-state secondaryText';
+            if (member.NowPlayingName) {
+                state.textContent = (member.IsPaused ? '已暂停 · ' : '正在播放 · ') + member.NowPlayingName;
+            } else {
+                state.textContent = member.IsActive ? '待命中' : '离线';
+            }
+            row.appendChild(label);
+            row.appendChild(state);
+            members.appendChild(row);
+        });
+
         var actions = document.createElement('div');
         actions.className = 'st-actions';
-        var resyncButton = document.createElement('button');
-        resyncButton.type = 'button';
-        resyncButton.setAttribute('is', 'emby-button');
-        resyncButton.className = 'button-flat emby-button';
-        resyncButton.innerHTML = '<span>立即校准</span>';
-        resyncButton.title = '所选设备正在播放时以它为准同步其他人；未播放时让它追上房间里正在播放的进度';
+        var resyncButton = createEmbyButton(
+            'button-flat emby-button',
+            '立即校准',
+            '所选设备正在播放时以它为准同步其他人；未播放时让它追上房间里正在播放的进度'
+        );
         resyncButton.addEventListener('click', function () { instance.resyncParty(party.Id); });
-        var copyButton = document.createElement('button');
-        copyButton.type = 'button';
-        copyButton.setAttribute('is', 'emby-button');
-        copyButton.className = 'raised st-primary emby-button';
-        copyButton.innerHTML = '<span>复制房间口令</span>';
+        var copyButton = createEmbyButton('raised st-primary emby-button', '复制房间口令');
         copyButton.addEventListener('click', function () { instance.copyCode(party.Id, copyButton); });
-        var leaveButton = document.createElement('button');
-        leaveButton.type = 'button';
-        leaveButton.setAttribute('is', 'emby-button');
-        leaveButton.className = 'raised st-danger emby-button';
-        leaveButton.innerHTML = '<span>离开房间</span>';
+        var leaveButton = createEmbyButton('raised st-danger emby-button', '离开房间');
         leaveButton.addEventListener('click', instance.leaveParty.bind(instance));
         actions.appendChild(resyncButton);
         actions.appendChild(copyButton);
@@ -249,6 +281,7 @@ define([
         card.appendChild(title);
         card.appendChild(description);
         card.appendChild(code);
+        if (partySessions.length) card.appendChild(members);
         card.appendChild(actions);
         region.appendChild(card);
     };

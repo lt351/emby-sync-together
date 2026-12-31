@@ -122,6 +122,20 @@
             overflow-wrap: anywhere;
             user-select: all;
         }
+        .syncTogetherPage .st-members { display: grid; gap: .45rem; margin-top: .9rem; }
+        .syncTogetherPage .st-member {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: .75rem;
+            padding: .55rem .75rem;
+            border: 1px solid var(--st-border);
+            border-radius: .58rem;
+            background: rgba(0, 0, 0, .08);
+            font-size: .88rem;
+        }
+        .syncTogetherPage .st-member-name { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .syncTogetherPage .st-member-state { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .82rem; }
         .syncTogetherPage .st-notice { display: none; margin-bottom: 1rem; padding: .85rem 1rem; border-radius: .65rem; line-height: 1.45; }
         .syncTogetherPage .st-notice[data-kind="error"] { display: block; border: 1px solid rgba(216, 91, 97, .45); color: #ffd8da; background: rgba(216, 91, 97, .12); }
         .syncTogetherPage .st-notice[data-kind="success"] { display: block; border: 1px solid rgba(82, 181, 75, .42); color: #bff0bb; background: rgba(82, 181, 75, .1); }
