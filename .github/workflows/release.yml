@@ -1,0 +1,79 @@
+name: Build and Upload Release DLL
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to upload SyncTogether.dll to (e.g. v0.5.0)'
+        required: true
+        default: 'v0.5.0'
+      emby_version:
+        description: 'Emby Server version to build against'
+        required: false
+        default: '4.11.0.13'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-upload:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+
+      - name: Resolve build parameters
+        id: vars
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+            EMBY_VER="${{ inputs.emby_version }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            EMBY_VER="4.11.0.13"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "emby_version=${EMBY_VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch Emby reference assemblies
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          EMBY_VER="${{ steps.vars.outputs.emby_version }}"
+          mkdir -p "vendor/emby-${EMBY_VER}" /tmp/emby-sdk
+          gh release download "${EMBY_VER}" \
+            --repo MediaBrowser/Emby.Releases \
+            -p "embyserver-netcore_${EMBY_VER}.zip" \
+            -D /tmp/emby-sdk
+          unzip -o -j "/tmp/emby-sdk/embyserver-netcore_${EMBY_VER}.zip" \
+            "system/MediaBrowser.Common.dll" \
+            "system/MediaBrowser.Controller.dll" \
+            "system/MediaBrowser.Model.dll" \
+            -d "vendor/emby-${EMBY_VER}/"
+
+      - name: Build SyncTogether.dll
+        run: |
+          dotnet build src/SyncTogether.Plugin/SyncTogether.Plugin.csproj \
+            -c Release \
+            -p:EmbyVersion="${{ steps.vars.outputs.emby_version }}"
+
+      - name: Upload SyncTogether.dll to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.vars.outputs.tag }}"
+          DLL="src/SyncTogether.Plugin/bin/Release/netstandard2.0/SyncTogether.dll"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${DLL}" --clobber
+          else
+            gh release create "${TAG}" "${DLL}" --title "${TAG}" --generate-notes
+          fi
